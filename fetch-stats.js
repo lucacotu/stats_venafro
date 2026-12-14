@@ -10,6 +10,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 // ---------------------------------------------------------------- Config
 const CONFIG = {
   graphqlUrl: 'https://internal.nbn23.app/graphql',
@@ -135,9 +137,26 @@ class Fip {
     return h;
   }
 
-  async query(query, variables = {}, { claiming = false, setDevice = false, reclaimed = false } = {}) {
-    const res = await fetch(CONFIG.graphqlUrl, { method: 'POST', headers: await this._headers(setDevice), body: JSON.stringify({ query, variables }) });
-    const text = await res.text();
+  async query(query, variables = {}, { claiming = false, setDevice = false, reclaimed = false, attempt = 0 } = {}) {
+    // Ritenta su errori di rete e 5xx transitori (502/503/504): utile se il
+    // gateway ha un blip momentaneo. Backoff crescente, poche prove.
+    const MAX_ATTEMPTS = 4;
+    const backoff = (n) => [0, 1500, 4000, 9000][n] || 9000;
+    let res, text;
+    try {
+      res = await fetch(CONFIG.graphqlUrl, { method: 'POST', headers: await this._headers(setDevice), body: JSON.stringify({ query, variables }) });
+      text = await res.text();
+    } catch (e) {
+      if (attempt < MAX_ATTEMPTS - 1) {
+        await sleep(backoff(attempt + 1));
+        return this.query(query, variables, { claiming, setDevice, reclaimed, attempt: attempt + 1 });
+      }
+      throw e;
+    }
+    if ([502, 503, 504].includes(res.status) && attempt < MAX_ATTEMPTS - 1) {
+      await sleep(backoff(attempt + 1));
+      return this.query(query, variables, { claiming, setDevice, reclaimed, attempt: attempt + 1 });
+    }
     let body; try { body = JSON.parse(text); } catch { body = null; }
     if (res.status === 403 && /user-concurrency/i.test(text) && !claiming && !reclaimed) {
       try { await this.claim(); } catch { /* ignoro */ }
@@ -366,8 +385,11 @@ async function collectTeam(fip, seasonId, cfg) {
   };
 }
 
-// ---------------------------------------------------------------- Main
-async function main() {
+// ---------------------------------------------------------------- Raccolta completa
+// Esegue login + stagione + squadre e restituisce l'oggetto dati finale.
+// Riutilizzabile sia dalla CLI (scrive data.json) sia dalla funzione Vercel
+// (che committa data.json nel repo). Richiede FIP_EMAIL / FIP_PASSWORD nell'ambiente.
+async function buildData() {
   const email = process.env.FIP_EMAIL;
   const password = process.env.FIP_PASSWORD;
   if (!email || !password) throw new Error('Mancano le variabili FIP_EMAIL / FIP_PASSWORD.');
@@ -392,13 +414,18 @@ async function main() {
     }
   }
 
-  const out = { generatedAt: new Date().toISOString(), season: season.name, teams };
+  return { generatedAt: new Date().toISOString(), season: season.name, teams };
+}
+
+// ---------------------------------------------------------------- Main (CLI)
+async function main() {
+  const out = await buildData();
   fs.writeFileSync('data.json', JSON.stringify(out, null, 2));
-  console.log(`Scritto data.json (stagione ${season.name}, ${teams.length} squadre).`);
+  console.log(`Scritto data.json (stagione ${out.season}, ${out.teams.length} squadre).`);
 }
 
 if (require.main === module) {
   main().catch((e) => { console.error('ERRORE:', e.message); process.exit(1); });
 }
 
-module.exports = { Fip, collectTeam, finalizePlayer, newAgg, addGame, normName, resolveTeamId, isHome, secPerGame, pct, Q };
+module.exports = { buildData, Fip, collectTeam, finalizePlayer, newAgg, addGame, normName, resolveTeamId, isHome, secPerGame, pct, Q };

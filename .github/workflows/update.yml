@@ -1,11 +1,10 @@
-name: Aggiorna statistiche
+name: Aggiorna statistiche (DISATTIVATO)
 
-# Scarica le statistiche e aggiorna data.json, che GitHub Pages pubblica.
-# Orari in UTC: 07:00 e 19:00 = circa 08:00/20:00 (inverno) o 09:00/21:00 (estate) in Italia.
+# NOTA: lo scheduling è stato DISATTIVATO.
+# I runner di GitHub escono da IP USA, che il server FIP blocca (errore 502).
+# L'aggiornamento automatico ora gira su Vercel da un IP europeo (vedi VERCEL_SETUP.md).
+# Questo workflow resta solo per avvio manuale di test (dai runner USA darà comunque 502).
 on:
-  schedule:
-    - cron: '0 7 * * *'
-    - cron: '0 19 * * *'
   workflow_dispatch:
 
 permissions:
